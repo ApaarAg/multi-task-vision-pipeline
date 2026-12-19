@@ -1,0 +1,10 @@
+names:
+  0: person
+  1: car
+  2: dog
+  3: cat
+  4: bicycle
+  5: bus
+  6: traffic light
+path: .
+val: images/val

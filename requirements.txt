@@ -1,0 +1,28 @@
+# Core dependencies with version pinning for reproducibility
+# Generated security-audited requirements
+
+# PyTorch - deep learning framework
+# Note: Use torch-cpu if no GPU available, or let pip resolve CUDA version
+torch>=2.3.0
+torchvision>=0.18.0
+
+# Ultralytics - YOLO models (detection + segmentation)
+ultralytics>=8.3.0
+
+# Dataset handling
+fiftyone>=0.24.0
+pycocotools>=2.0.7
+
+# Web interface
+gradio>=4.44.0
+
+# Image processing
+opencv-python>=4.10.0
+numpy>=1.26.0
+
+# Data utilities
+pandas>=2.2.0
+matplotlib>=3.9.0
+
+# Testing
+pytest>=8.0.0

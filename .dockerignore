@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.git
+.gitignore
+.env
+.venv
+venv/
+my_zoo/
+temp_coco_shard/
+temp_yolo_shard/
+outputs/*
+!outputs/comparison_table.csv
+runs/
+tests/

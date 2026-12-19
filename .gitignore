@@ -1,0 +1,86 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+.env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Jupyter notebooks
+.ipynb_checkpoints/
+
+# Model weights (large files - should be downloaded separately)
+yolo11n.pt
+yolo11n-seg.pt
+*.pt.bak
+runs/
+
+# Data cache
+data/coco_subset/train/images/val/*
+data/coco_subset/train/labels/val/*
+data/coco_subset/val/images/val/*
+data/coco_subset/val/labels/val/*
+
+# Output files
+outputs/*.csv
+outputs/*.jpg
+outputs/*.png
+outputs/*.json
+
+# Temp files
+temp_*.py
+temp_*.dir
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Gradio cache
+gradio_cache/
+
+# HuggingFace cache
+~/.cache/huggingface/
+~/.cache/fiftyone/
+
+# PyTorch cache
+~/.cache/torch/
+
+# Secrets / credentials (never commit these!)
+*.env
+*.env.local
+.env.local
+*.secrets
+
+# Notebooks
+notebooks/

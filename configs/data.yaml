@@ -1,0 +1,12 @@
+path: C:/Users/apaar/Desktop/Multi-Task Vision Pipeline/data/coco_subset
+train: train/images
+val: val/images
+
+names:
+  0: person
+  1: car
+  2: dog
+  3: cat
+  4: bicycle
+  5: bus
+  6: traffic light
