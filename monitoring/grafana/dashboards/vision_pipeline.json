@@ -1,0 +1,45 @@
+{
+  "title": "Multi-Task Vision Pipeline",
+  "uid": "vision-pipeline-overview",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total Inference Requests",
+      "gridPos": {"h": 6, "w": 8, "x": 0, "y": 0},
+      "targets": [
+        {"expr": "sum(vision_api_requests_total)", "legendFormat": "Requests"}
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Last Inference Latency (ms)",
+      "gridPos": {"h": 6, "w": 8, "x": 8, "y": 0},
+      "targets": [
+        {"expr": "vision_api_last_latency_ms", "legendFormat": "Latency (ms)"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total API Errors",
+      "gridPos": {"h": 6, "w": 8, "x": 16, "y": 0},
+      "targets": [
+        {"expr": "vision_api_errors_total", "legendFormat": "Errors"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Requests by Mode",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 6},
+      "targets": [
+        {"expr": "vision_api_requests_total", "legendFormat": "{{mode}}"}
+      ]
+    }
+  ]
+}

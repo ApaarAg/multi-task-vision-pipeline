@@ -23,14 +23,13 @@ from datetime import datetime
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, UploadFile, File, HTTPException, Header, Request, Response
+from fastapi import FastAPI, UploadFile, File, HTTPException, Header, Request, Response, Depends
 from fastapi.responses import JSONResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.rate_limiter import RateLimiter
 from starlette.status import HTTP_429_TOO_MANY_REQUESTS
 import uvicorn
 
-from src.config import get_device, get_latest_weights, LOG
+from src.config import get_device, get_latest_weights, OUTPUTS_DIR, LOG
 from src.infer_pipeline import VisionPipeline
 from src.evaluate import get_registry
 
@@ -38,6 +37,28 @@ from src.evaluate import get_registry
 # Global variables (managed carefully for FastAPI)
 _inference_pipeline = None
 _request_counter = 0
+_rate_limit_calls: list[float] = []
+_api_metrics: Dict[str, Any] = {
+    "requests_total": {"detect": 0, "segment": 0, "both": 0},
+    "errors_total": 0,
+    "last_latency_ms": 0.0,
+}
+
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
+RATE_LIMIT_PER_SEC = int(os.getenv("RATE_LIMIT_PER_SEC", "20"))
+
+
+async def enforce_rate_limit():
+    """FastAPI dependency enforcing an in-memory sliding-window rate limit."""
+    now = time.time()
+    while _rate_limit_calls and _rate_limit_calls[0] < now - 1.0:
+        _rate_limit_calls.pop(0)
+    if len(_rate_limit_calls) >= RATE_LIMIT_PER_SEC:
+        raise HTTPException(
+            status_code=HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded. Try again later.",
+        )
+    _rate_limit_calls.append(now)
 
 
 def get_pipeline() -> VisionPipeline:
@@ -96,14 +117,38 @@ app = FastAPI(
 )
 
 
-# CORS Middleware - allow cross-origin requests for frontend
+# CORS Middleware - configure via CORS_ORIGINS env var
+_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production: restrict to your domain
-    allow_credentials=True,
-    allow_methods=["*"],
+    allow_origins=_cors_origins,
+    allow_credentials=("*" not in _cors_origins),
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+
+async def _read_upload_bounded(file: UploadFile) -> np.ndarray:
+    """Stream upload in chunks up to MAX_UPLOAD_BYTES and decode BGR image."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large. Max allowed is {MAX_UPLOAD_BYTES} bytes."
+            )
+        chunks.append(chunk)
+    contents = b"".join(chunks)
+    nparr = np.frombuffer(contents, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if img is None:
+        raise HTTPException(status_code=400, detail="Invalid image file")
+    return img
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -147,9 +192,26 @@ async def health_check():
 async def prometheus_metrics():
     """Prometheus metrics endpoint."""
     registry = get_registry()
+    lines = [
+        "# HELP vision_api_requests_total Total inference requests by mode",
+        "# TYPE vision_api_requests_total counter",
+    ]
+    for mode_name, count in _api_metrics["requests_total"].items():
+        lines.append(f'vision_api_requests_total{{mode="{mode_name}"}} {count}')
+    lines.extend([
+        "# HELP vision_api_errors_total Total failed API requests",
+        "# TYPE vision_api_errors_total counter",
+        f'vision_api_errors_total {_api_metrics["errors_total"]}',
+        "# HELP vision_api_last_latency_ms Most recent inference latency in ms",
+        "# TYPE vision_api_last_latency_ms gauge",
+        f'vision_api_last_latency_ms {_api_metrics["last_latency_ms"]}',
+    ])
+    registry_metrics = registry.get_prometheus_metrics()
+    if registry_metrics:
+        lines.append(registry_metrics)
     return Response(
-        content=registry.get_prometheus_metrics(),
-        media_type="text/plain"
+        content="\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4",
     )
 
 
@@ -166,7 +228,7 @@ async def list_models(x_api_version: Optional[str] = Header(None)):
     }
 
 
-@app.post("/predict/{mode}")
+@app.post("/predict/{mode}", dependencies=[Depends(enforce_rate_limit)])
 async def predict(
     mode: str,
     file: UploadFile = File(...),
@@ -189,6 +251,7 @@ async def predict(
 
     # Validate mode
     if mode not in ["detect", "segment", "both"]:
+        _api_metrics["errors_total"] += 1
         raise HTTPException(
             status_code=400,
             detail=f"Invalid mode: {mode}. Must be 'detect', 'segment', or 'both'"
@@ -196,23 +259,22 @@ async def predict(
 
     # Validate confidence
     if not 0.0 <= conf <= 1.0:
+        _api_metrics["errors_total"] += 1
         raise HTTPException(
             status_code=400,
             detail=f"Invalid confidence: {conf}. Must be between 0.0 and 1.0"
         )
 
-    # Read image file
+    # Read image file with bounded streaming
     try:
-        contents = await file.read()
-        nparr = np.frombuffer(contents, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-
-        if img is None:
-            raise HTTPException(status_code=400, detail="Invalid image file")
-
+        img = await _read_upload_bounded(file)
+    except HTTPException:
+        _api_metrics["errors_total"] += 1
+        raise
     except Exception as e:
+        _api_metrics["errors_total"] += 1
         LOG.error(f"Request {request_id}: Failed to parse image: {e}")
-        raise HTTPException(status_code=400, detail=f"Failed to parse image: {str(e)}")
+        raise HTTPException(status_code=400, detail="Failed to parse image")
 
     # Run inference
     start_time = time.time()
@@ -225,13 +287,16 @@ async def predict(
         import base64
         img_base64 = base64.b64encode(buffer.tobytes()).decode()
 
-        latency = (time.time() - start_time) * 1000  # ms
+        latency = round((time.time() - start_time) * 1000, 2)  # ms
+        _api_metrics["requests_total"][mode] += 1
+        _api_metrics["last_latency_ms"] = latency
 
         return {
             "request_id": request_id,
+            "api_version": x_api_version or "1.0.0",
             "mode": mode,
             "confidence": conf,
-            "latency_ms": round(latency, 2),
+            "latency_ms": latency,
             "device": get_device(),
             "result_image": f"data:image/jpeg;base64,{img_base64}",
             "status": "success",
@@ -239,11 +304,12 @@ async def predict(
         }
 
     except Exception as e:
+        _api_metrics["errors_total"] += 1
         LOG.error(f"Request {request_id}: Inference failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Inference failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Inference failed")
 
 
-@app.post("/predict/file/{mode}")
+@app.post("/predict/file/{mode}", dependencies=[Depends(enforce_rate_limit)])
 async def predict_file(
     mode: str,
     file: UploadFile = File(...),
@@ -256,31 +322,38 @@ async def predict_file(
 
     # Validate mode
     if mode not in ["detect", "segment", "both"]:
+        _api_metrics["errors_total"] += 1
         raise HTTPException(status_code=400, detail=f"Invalid mode: {mode}")
 
     if not 0.0 <= conf <= 1.0:
+        _api_metrics["errors_total"] += 1
         raise HTTPException(status_code=400, detail=f"Invalid confidence: {conf}")
 
-    # Read image
+    # Read image with bounded streaming
     try:
-        contents = await file.read()
-        nparr = np.frombuffer(contents, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-        if img is None:
-            raise HTTPException(status_code=400, detail="Invalid image file")
+        img = await _read_upload_bounded(file)
+    except HTTPException:
+        _api_metrics["errors_total"] += 1
+        raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse image: {str(e)}")
+        _api_metrics["errors_total"] += 1
+        LOG.error(f"Request {request_id}: Failed to parse image: {e}")
+        raise HTTPException(status_code=400, detail="Failed to parse image")
 
     # Run inference
+    start_time = time.time()
     try:
         pipeline = get_pipeline()
         result_img = pipeline.run(img, mode=mode, conf=conf)
 
         # Save result
-        from src.config import OUTPUTS_DIR
+        OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         result_path = OUTPUTS_DIR / f"result_{timestamp}_{request_id}.jpg"
         cv2.imwrite(str(result_path), result_img)
+
+        _api_metrics["requests_total"][mode] += 1
+        _api_metrics["last_latency_ms"] = round((time.time() - start_time) * 1000, 2)
 
         return {
             "request_id": request_id,
@@ -289,31 +362,9 @@ async def predict_file(
             "status": "saved"
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Inference failed: {str(e)}")
-
-
-# Simple rate limiting decorator
-def rate_limit(calls_per_second: int = 10):
-    """Simple in-memory rate limiter."""
-    calls = []
-
-    def decorator(func):
-        async def wrapper(*args, **kwargs):
-            now = time.time()
-            # Remove old calls
-            while calls and calls[0] < now - 1.0:
-                calls.pop(0)
-
-            if len(calls) >= calls_per_second:
-                raise HTTPException(
-                    status_code=HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Rate limit exceeded. Try again later."
-                )
-
-            calls.append(now)
-            return await func(*args, **kwargs)
-        return wrapper
-    return decorator
+        _api_metrics["errors_total"] += 1
+        LOG.error(f"Request {request_id}: Inference failed: {e}")
+        raise HTTPException(status_code=500, detail="Inference failed")
 
 
 if __name__ == "__main__":

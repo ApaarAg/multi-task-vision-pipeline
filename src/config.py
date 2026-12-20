@@ -107,8 +107,8 @@ def validate_path_security(path_str: str, allow_absolute: bool = True) -> Path:
     if not path_str or not path_str.strip():
         raise ValueError("Empty path provided")
 
-    # Check for path traversal attempts
-    dangerous_patterns = ["../", "..\\", "\0"]
+    # Check for path traversal attempts and URI schemes
+    dangerous_patterns = ["../", "..\\", "\0", "://"]
     for pattern in dangerous_patterns:
         if pattern in path_str:
             raise ValueError(f"Path traversal detected in: {path_str}")

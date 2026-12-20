@@ -113,6 +113,9 @@ class ModelRegistry:
     def set_active(self, model_name: str):
         """Set a model as active production version."""
         if model_name in self.registry["models"]:
+            for name, meta in self.registry["models"].items():
+                if meta.get("status") == "active" and name != model_name:
+                    meta["status"] = "deprecated"
             self.registry["active_version"] = model_name
             self.registry["models"][model_name]["status"] = "active"
             self.save_registry()
@@ -147,17 +150,19 @@ class ModelRegistry:
         lines.append("# TYPE model_accuracy_map50 gauge")
 
         for name, data in self.registry["models"].items():
+            safe_name = str(name).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
             perf = data.get("performance", {})
             if "map50" in perf:
-                lines.append(f'model_accuracy_map50{{model="{name}"}} {perf["map50"]}')
+                lines.append(f'model_accuracy_map50{{model="{safe_name}"}} {perf["map50"]}')
 
         lines.append("# HELP model_inference_speed_ms Model inference speed in ms")
         lines.append("# TYPE model_inference_speed_ms gauge")
 
         for name, data in self.registry["models"].items():
+            safe_name = str(name).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
             perf = data.get("performance", {})
             if "ms_per_image" in perf:
-                lines.append(f'model_inference_speed_ms{{model="{name}"}} {perf["ms_per_image"]}')
+                lines.append(f'model_inference_speed_ms{{model="{safe_name}"}} {perf["ms_per_image"]}')
 
         return "\n".join(lines)
 

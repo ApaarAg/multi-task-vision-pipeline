@@ -22,7 +22,8 @@ class Request:
     image: np.ndarray
     mode: str
     conf: float
-    future: asyncio.Future = field(default_factory=lambda: asyncio.Future())
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future
 
 
 class AsyncBatchedPipeline:
@@ -81,7 +82,14 @@ class AsyncBatchedPipeline:
         if not self.running:
             self.start()
 
-        request = Request(image=image, mode=mode, conf=conf)
+        loop = asyncio.get_running_loop()
+        request = Request(
+            image=image,
+            mode=mode,
+            conf=conf,
+            loop=loop,
+            future=loop.create_future(),
+        )
 
         with self.lock:
             self.queue.append(request)
@@ -128,16 +136,16 @@ class AsyncBatchedPipeline:
                         mode=req.mode,
                         conf=req.conf
                     )
-                    req.future.set_result(result)
+                    req.loop.call_soon_threadsafe(req.future.set_result, result)
                 except Exception as e:
-                    req.future.set_exception(e)
+                    req.loop.call_soon_threadsafe(req.future.set_exception, e)
                     LOG.error(f"Batch processing error: {e}")
 
         except Exception as e:
             LOG.error(f"Batch processing failed: {e}")
             for req in batch:
                 if not req.future.done():
-                    req.future.set_exception(e)
+                    req.loop.call_soon_threadsafe(req.future.set_exception, e)
 
 
 # Global singleton for the app

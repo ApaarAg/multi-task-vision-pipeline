@@ -31,7 +31,7 @@ A unified computer vision pipeline built on **Ultralytics YOLO11** and **PyTorch
 - [Containerization & Monitoring](#containerization--monitoring)
 - [Security & Reliability Controls](#security--reliability-controls)
 - [Testing](#testing)
-- [Audit Notes & Known Gaps](#audit-notes--known-gaps)
+- [Known Limitations](#known-limitations)
 
 ---
 
@@ -169,7 +169,8 @@ Multi-Task Vision Pipeline/
 ├── data/
 │   └── coco_subset/            # Local COCO subset in YOLOv5 train/val layout
 ├── monitoring/
-│   └── prometheus.yml          # Prometheus scrape config (15s global, 10s target)
+│   ├── prometheus.yml          # Prometheus scrape config (15s global, 10s target)
+│   └── grafana/                # Provisioned Prometheus datasource & Vision Pipeline dashboard
 ├── outputs/
 │   └── comparison_table.csv    # Latest benchmark & validation comparison table
 ├── src/
@@ -200,7 +201,7 @@ Multi-Task Vision Pipeline/
 
 ### Prerequisites
 
-- **Python**: 3.11 recommended (matches `Dockerfile`)
+- **Python**: 3.11 recommended (verified in `Dockerfile`); Python 3.14 also verified locally
 - **Hardware**: NVIDIA GPU with CUDA (auto-detected as device `"0"`) or CPU (`"cpu"`)
 - **Optional**: Docker & Docker Compose for containerized deployment
 
@@ -217,11 +218,11 @@ python -m venv .venv
 # Linux/macOS:
 # source .venv/bin/activate
 
-# Install core dependencies
+# Install all dependencies (serving + training + testing)
 pip install -r requirements.txt
 
-# Optional: install FastAPI/Uvicorn if running src/api.py
-pip install fastapi uvicorn python-multipart
+# Or install lightweight serving-only dependencies:
+# pip install -r requirements-serving.txt
 ```
 
 Copy `.env.example` to `.env` if you want to customize defaults:
@@ -246,6 +247,12 @@ Environment variables read across `src/config.py`, `app.py`, `src/api.py`, and `
 | `API_HOST` | `0.0.0.0` | `src/api.py` | Bind host for Uvicorn FastAPI server |
 | `API_PORT` | `8000` | `src/api.py` | Bind port for Uvicorn FastAPI server |
 | `API_RELOAD` | `false` | `src/api.py` | Enable Uvicorn auto-reload |
+| `RATE_LIMIT_PER_SEC` | `20` | `src/api.py` | Sliding-window max prediction requests/sec |
+| `MAX_UPLOAD_MB` | `20` | `src/api.py` | Maximum accepted image upload size in MB |
+| `CORS_ORIGINS` | `*` | `src/api.py` | Comma-separated allowed CORS origins (`allow_credentials=False` when `*`) |
+| `PROMETHEUS_PORT` | `9090` | `docker-compose.yml` | Host port mapped to Prometheus `:9090` |
+| `GRAFANA_PORT` | `3000` | `docker-compose.yml` | Host port mapped to Grafana `:3000` |
+| `GF_SECURITY_ADMIN_PASSWORD` | `changeme` | `docker-compose.yml` | Grafana admin password (override in `.env`) |
 
 ---
 
@@ -273,8 +280,6 @@ python src/infer_pipeline.py --image path/to/image.jpg --mode segment
 ```
 
 ### 3. FastAPI REST Microservice
-
-> **Note**: Remove or replace the unused `from fastapi.middleware.rate_limiter import RateLimiter` import in `src/api.py` before starting Uvicorn (see [Audit Notes](#audit-notes--known-gaps)).
 
 ```bash
 uvicorn src.api:app --host 0.0.0.0 --port 8000 --reload
@@ -348,24 +353,27 @@ Recorded results in `outputs/comparison_table.csv`:
 
 ## Containerization & Monitoring
 
-Build and launch the full stack (Gradio app + Prometheus + Grafana):
+Build and launch the full stack (Gradio UI + FastAPI REST API + Prometheus + Grafana with provisioned dashboard):
 
 ```bash
-docker-compose up --build -d
+docker compose up --build -d
 ```
 
 | Service | Container Name | Port | Purpose |
 | :--- | :--- | :---: | :--- |
 | `vision-pipeline` | `vision-pipeline-app` | `7860` | Gradio inference UI (`2G` memory limit) |
-| `prometheus` | `vision-pipeline-prometheus` | `9090` | Scrapes metrics every `10s` (`monitoring/prometheus.yml`) |
-| `grafana` | `vision-pipeline-grafana` | `3000` | Dashboards (`admin` / `admin`) |
+| `vision-api` | `vision-pipeline-api` | `8000` | FastAPI REST API + `/metrics` + `/health` |
+| `prometheus` | `vision-pipeline-prometheus` | `9090` | Scrapes `vision-api:8000/metrics` every `10s` (`monitoring/prometheus.yml`) |
+| `grafana` | `vision-pipeline-grafana` | `3000` | Provisioned Prometheus datasource & Vision Pipeline dashboard (`GF_SECURITY_ADMIN_PASSWORD`) |
 
 ---
 
 ## Security & Reliability Controls
 
-- **Path Traversal Protection**: `validate_path_security()` in `src/config.py` rejects `../`, `..\`, and null bytes (`\0`) on CLI input/output paths.
+- **Trusted-Network Deployment Assumption**: Gradio (`:7860`), FastAPI (`:8000`), Prometheus (`:9090`), and Grafana (`:3000`) serve plain HTTP without built-in API key/OAuth authentication. Deploy on a trusted local/internal network, or place services behind an authenticating TLS-terminating reverse proxy (e.g., Nginx/Traefik/Caddy) with `CORS_ORIGINS` restricted to explicit domains before exposing externally.
+- **Path Traversal & URI Protection**: `validate_path_security()` in `src/config.py` rejects `../`, `..\`, URI schemes (`://`), and null bytes (`\0`) on CLI input/output paths.
 - **In-Memory Web Inference**: `app.py` converts uploaded RGB `numpy` arrays to BGR in memory without creating temporary files on disk.
+- **API Upload & Rate Guardrails**: `src/api.py` streams uploads in 64 KB chunks up to `MAX_UPLOAD_MB` (`413` on oversized uploads), enforces sliding-window `RATE_LIMIT_PER_SEC` (`429` on burst limit), and returns generic client error messages without leaking internal tracebacks.
 - **Network Timeouts**: `src/download_dataset.py` enforces a `120s` socket timeout; `src/train_stream.py` enforces a `15s` socket timeout and patches FiftyOne's downloader to skip failed image URLs cleanly.
 - **Strict Input Validation**: `VisionPipeline.run()` and FastAPI endpoints validate `mode in ("detect", "segment", "both")`, `0.0 <= conf <= 1.0`, and non-empty image arrays; training scripts validate `epochs >= 1`, `batch_size >= 1`, and `imgsz >= 32`.
 
@@ -373,7 +381,7 @@ docker-compose up --build -d
 
 ## Testing
 
-Pytest configuration is defined in `pytest.ini` (`testpaths = tests`, `addopts = -v`).
+Pytest configuration is defined in `pytest.ini` (`pythonpath = .`, `testpaths = tests`, `addopts = -v`).
 
 ```bash
 pytest
@@ -381,20 +389,18 @@ pytest
 
 The test suite in `tests/test_pipeline.py` covers:
 - Configuration path resolution and CUDA/CPU device detection
-- `VisionPipeline` initialization, numpy/file inference across all 3 modes, and input/empty-array validation
-- Speed benchmarking (`benchmark_speed`)
-- Gradio `app.run_inference` handler
-- Path traversal and null-byte rejection
+- `VisionPipeline` initialization and inference across all 3 modes in both shared-backbone and dual-model modes
+- Speed benchmarking (`benchmark_speed`) and `ModelRegistry` lifecycle
+- `AsyncBatchedPipeline` cross-thread asyncio future resolution
+- Gradio `app.run_inference` handler and error validation
+- FastAPI `/`, `/health`, `/models`, `/metrics`, `/predict/{mode}`, `/predict/file/{mode}`, `400`/`413`/`429` validation
+- Path traversal, URI scheme, and null-byte rejection
+- Training parameter validation and streaming checkpoint roundtrip
 
 ---
 
-## Audit Notes & Known Gaps
+## Known Limitations
 
-The following items were identified during a full codebase audit and are documented here for transparency before deploying to production:
-
-1. **`src/api.py` Dependencies & Import**: `fastapi`, `uvicorn`, and `python-multipart` are not listed in `requirements.txt`, and `src/api.py` imports an unused `RateLimiter` from `fastapi.middleware.rate_limiter` (which is not part of standard FastAPI).
-2. **`AsyncBatchedPipeline` Integration**: `src/async_pipeline.py` implements an async request-batching queue, but it is not yet wired into `src/api.py` or `app.py`, and `_process_batch()` currently loops over requests sequentially.
-3. **Prometheus Target Port Mismatch**: `monitoring/prometheus.yml` scrapes `vision-pipeline-app:7860/metrics`, whereas the `/metrics` endpoint is served by FastAPI (`src/api.py` on port `8000`) rather than the Gradio container (`app.py` on port `7860`).
-4. **Test Suite vs. Shared-Mode Refactor**: `tests/test_pipeline.py` imports `validate_path` from `src.infer_pipeline` (renamed to `validate_path_security` in `src/config.py`) and asserts `pipeline.detector` / `pipeline.segmenter` attributes that are only populated when `use_shared=False`.
-5. **Streaming Checkpoint Path**: In `src/train_stream.py`, `load_checkpoint()` and `save_checkpoint()` access `CHECKPOINT_FILE.value.format(...)` on a `pathlib.Path` object instead of `str(CHECKPOINT_FILE).format(...)`, which will raise an `AttributeError` when `--resume` or checkpoint saving executes.
-6. **Seg Model Validation**: In `outputs/comparison_table.csv`, `YOLO11n-seg` recorded `0.0` mAP on `configs/data.yaml` (check label polygon formatting or class alignment in `data/coco_subset` before promoting to production).
+1. **`AsyncBatchedPipeline` Integration**: `src/async_pipeline.py` is tested standalone for cross-thread async batching, while `src/api.py` calls `VisionPipeline.run()` directly for low-overhead single-image requests.
+2. **Seg Model Historical CSV**: In `outputs/comparison_table.csv`, `YOLO11n-seg` recorded `0.0` mAP on an earlier `configs/data.yaml` run; re-run `python src/evaluate.py` after dataset export to refresh metrics.
+3. **Production Security Hardening**: Rate limiting is in-memory per worker, containers run as `root`, and built-in TLS/API authentication is deferred to an external reverse proxy.

@@ -8,43 +8,20 @@ import torch
 import os
 from pathlib import Path
 import socket
+
+_project_root = Path(__file__).resolve().parent.parent
+if str(_project_root) not in sys.path:
+    sys.path.insert(0, str(_project_root))
+
 from ultralytics import YOLO
-
-import fiftyone as fo
-import fiftyone.zoo as foz
-import fiftyone.utils.random as four
-import fiftyone.utils.labels as foul
-import fiftyone.utils.coco as fouc
-
-from src.config import LOG
+from src.config import LOG, PROJECT_ROOT, get_device, RUNS_DIR
 
 # Set global timeout to prevent urllib/requests from hanging indefinitely
 socket.setdefaulttimeout(15.0)
 
-# Patch fiftyone's COCO downloader to gracefully handle image download timeouts
-original_do_download = fouc._do_download
-
-def patched_do_download(args):
-    url, path = args
-    try:
-        original_do_download(args)
-    except Exception as e:
-        print(f"Warning: Failed to download {url} - {e}")
-        try:
-            # Create an empty dummy file so FiftyOne doesn't raise a ValueError
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            Path(path).touch()
-        except Exception:
-            pass
-
-fouc._do_download = patched_do_download
-
 # Set seeds for reproducibility
 SEED = 42
-fo.config.random_seed = SEED
 random.seed(SEED)
-
-from src.config import PROJECT_ROOT, get_device, RUNS_DIR
 
 RAW_COCO_JSON = Path.home() / "fiftyone" / "coco-2017" / "raw" / "instances_train2017.json"
 
@@ -76,14 +53,15 @@ def get_latest_run_weights(task_name, run_name_prefix):
     return str(best_pt) if best_pt.exists() else None
 
 
-# Checkpoint file for resume capability
-CHECKPOINT_FILE = PROJECT_ROOT / "runs" / "{task}" / "checkpoint.json"
+def get_checkpoint_path(task: str) -> Path:
+    """Return the checkpoint JSON path for a streaming training task."""
+    return RUNS_DIR / task / "checkpoint.json"
 
 
 def load_checkpoint(task: str) -> int:
     """Load checkpoint to resume from a specific shard. Returns shard index or 0 if none."""
-    checkpoint_path = CHECKPOINT_FILE.value.format(task=task)
-    if os.path.exists(checkpoint_path):
+    checkpoint_path = get_checkpoint_path(task)
+    if checkpoint_path.exists():
         try:
             with open(checkpoint_path, "r") as f:
                 data = json.load(f)
@@ -95,7 +73,7 @@ def load_checkpoint(task: str) -> int:
 
 def save_checkpoint(task: str, completed_shards: int):
     """Save checkpoint after completing a shard."""
-    checkpoint_path = Path(CHECKPOINT_FILE.value.format(task=task))
+    checkpoint_path = get_checkpoint_path(task)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     with open(checkpoint_path, "w") as f:
         json.dump({"completed_shards": completed_shards, "timestamp": time.time()}, f)
@@ -111,6 +89,29 @@ def main():
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size for YOLO training (reduce if OOM)")
     parser.add_argument("--resume", action="store_true", help="Resume training from last checkpoint")
     args = parser.parse_args()
+
+    import fiftyone as fo
+    import fiftyone.zoo as foz
+    import fiftyone.utils.random as four
+    import fiftyone.utils.labels as foul
+    import fiftyone.utils.coco as fouc
+
+    fo.config.random_seed = SEED
+    original_do_download = fouc._do_download
+
+    def patched_do_download(dl_args):
+        url, path = dl_args
+        try:
+            original_do_download(dl_args)
+        except Exception as e:
+            LOG.warning(f"Failed to download {url} - {e}")
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                Path(path).touch()
+            except Exception:
+                pass
+
+    fouc._do_download = patched_do_download
 
     # 1. Fetch all image IDs
     if not RAW_COCO_JSON.exists():

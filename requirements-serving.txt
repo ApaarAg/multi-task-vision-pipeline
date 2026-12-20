@@ -1,0 +1,16 @@
+# Lightweight serving-only dependencies (Gradio + FastAPI + YOLO11 inference)
+# Excludes dataset/training packages (fiftyone, pycocotools, matplotlib) and pytest.
+
+torch>=2.6.0
+torchvision>=0.21.0
+ultralytics>=8.3.50
+
+gradio>=4.44.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.18
+
+opencv-python>=4.10.0
+numpy>=1.26.0
+pandas>=2.2.0
+tabulate>=0.9.0

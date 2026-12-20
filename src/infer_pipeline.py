@@ -26,10 +26,6 @@ from src.config import (
     validate_path_security,
     LOG,
 )
-# Rate limiting for security
-_request_counts = {}
-_rate_limit_window = 60  # seconds
-_max_requests_per_window = 100
 
 # Try to use shared backbone model for efficiency
 # YOLO11-seg already has both detection + segmentation heads built-in
@@ -94,10 +90,10 @@ class VisionPipeline:
     def _run_detection(self, img: np.ndarray, conf: float) -> np.ndarray:
         """Run detection using the appropriate model/method."""
         if self._mode == "shared":
-            # Shared model handles all tasks
+            # Shared model handles all tasks; suppress masks in detect-only mode
             results = self.model.predict(source=img, conf=conf, device=self.device, verbose=False)
             if results and len(results) > 0:
-                img = results[0].plot(img=img)
+                img = results[0].plot(img=img, masks=False)
         else:
             results = self.detector.predict(source=img, conf=conf, verbose=False, device=self.device)
             if results and len(results) > 0:
@@ -107,17 +103,13 @@ class VisionPipeline:
     def _run_segmentation(self, img: np.ndarray, conf: float) -> np.ndarray:
         """Run segmentation using the appropriate model/method."""
         if self._mode == "shared":
-            # For shared model, we need to detect which results have masks
             results = self.model.predict(source=img, conf=conf, device=self.device, verbose=False)
             if results and len(results) > 0:
-                # Check if result has masks (segmentation output)
                 result = results[0]
                 if result.masks is not None and len(result.masks) > 0:
+                    img = result.plot(img=img, boxes=False)
+                elif result.boxes is not None:
                     img = result.plot(img=img)
-                else:
-                    # Fall back to detection-only plot
-                    if result.boxes is not None:
-                        img = result.plot(img=img)
         else:
             results = self.segmenter.predict(source=img, conf=conf, verbose=False, device=self.device)
             if results and len(results) > 0:
@@ -191,9 +183,12 @@ class VisionPipeline:
                     img = result.plot(img=img)
                     LOG.debug(f"Shared model: {len(result.boxes) if result.boxes else 0} boxes, {len(result.masks) if result.masks else 0} masks")
             else:
-                # Dual model: run detection then apply segmentation overlay
+                # Dual model: run both models on clean input, then composite annotations
+                orig_img = img.copy()
                 img = self._run_detection(img, conf)
-                img = self._run_segmentation(img, conf)
+                seg_results = self.segmenter.predict(source=orig_img, conf=conf, verbose=False, device=self.device)
+                if seg_results and len(seg_results) > 0:
+                    img = seg_results[0].plot(img=img)
 
         return img
 

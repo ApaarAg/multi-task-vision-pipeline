@@ -2,6 +2,20 @@
 
 All notable changes to the Multi-Task Vision Pipeline project will be documented in this file.
 
+## [1.0.0] - 2026-12-20
+
+### Fixed
+- **FastAPI Startup & Endpoints** (`src/api.py`): Removed broken `fastapi.middleware.rate_limiter` import, removed dead `rate_limit()` helper, fixed `HTTPException` re-raise in image parsing, added bounded 64 KB chunked upload streaming (`MAX_UPLOAD_MB` -> HTTP `413`), sliding-window `enforce_rate_limit` (`RATE_LIMIT_PER_SEC` -> HTTP `429`), configurable `CORS_ORIGINS`, generic client error responses, and live `/metrics` counters/gauges.
+- **ML Inference Fidelity** (`src/infer_pipeline.py`): Suppressed masks in shared `detect` mode (`masks=False`), suppressed boxes in shared `segment` mode (`boxes=False`), and fixed dual `both` mode so segmentation runs on a clean image copy rather than box-annotated pixels.
+- **Async Batching Thread Safety** (`src/async_pipeline.py`): Fixed cross-thread `asyncio.Future` creation (`loop.create_future()`) and completion (`loop.call_soon_threadsafe()`).
+- **Streaming Checkpoints** (`src/train_stream.py`): Fixed `CHECKPOINT_FILE` `AttributeError` (`get_checkpoint_path()`), added `sys.path` bootstrap, and deferred `fiftyone` imports into `main()`.
+- **Model Registry Lifecycle** (`src/evaluate.py`): `ModelRegistry.set_active()` now deprecates previously active models and escapes Prometheus label values.
+- **Test Infrastructure** (`pytest.ini`, `tests/test_pipeline.py`): Added `pythonpath = .`, updated stale imports/shared-mode assertions, and expanded suite to 14 passing tests covering inference, API, async batching, Gradio, registry, training validation, and security.
+
+### Infrastructure & Dependencies
+- **Docker & Monitoring** (`Dockerfile`, `docker-compose.yml`, `monitoring/`): Replaced deprecated `libgl1-mesa-glx` with `libgl1`, added `vision-api` (`:8000`) service + healthcheck, parameterized Compose host ports, pointed Prometheus to `vision-api:8000/metrics`, externalized `GF_SECURITY_ADMIN_PASSWORD`, and added provisioned Grafana Prometheus datasource & dashboard.
+- **Dependencies** (`requirements.txt`, `requirements-serving.txt`, `.env.example`): Added `fastapi`, `uvicorn`, `python-multipart`, `httpx`, `tabulate`; tightened minimum bounds (`torch>=2.6.0`, `torchvision>=0.21.0`, `ultralytics>=8.3.50`, `python-multipart>=0.0.18`); added lightweight `requirements-serving.txt`.
+
 ## [Security & Stability Fix] - 2026-12-19
 
 ### Security Fixes
