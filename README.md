@@ -1,8 +1,8 @@
 # Multi-Task Vision Pipeline
 
 [![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.3.0-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![Ultralytics YOLO11](https://img.shields.io/badge/YOLO11-Ultralytics%20%E2%89%A58.3.0-00FFFF?logo=ultralytics&logoColor=black)](https://github.com/ultralytics/ultralytics)
+[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.6.0-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![Ultralytics YOLO11](https://img.shields.io/badge/YOLO11-Ultralytics%20%E2%89%A58.3.50-00FFFF?logo=ultralytics&logoColor=black)](https://github.com/ultralytics/ultralytics)
 [![Gradio](https://img.shields.io/badge/Gradio-%E2%89%A54.44.0-FF7C00?logo=gradio&logoColor=white)](https://www.gradio.app/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
@@ -13,10 +13,12 @@ A unified computer vision pipeline built on **Ultralytics YOLO11** and **PyTorch
 
 ## Table of Contents
 
+- [Visual Showcase](#visual-showcase)
 - [System Architecture](#system-architecture)
 - [Core Workflows & Flowcharts](#core-workflows--flowcharts)
-  - [Inference & Weight Resolution Flow](#inference--weight-resolution-flow)
-  - [Disk-Bounded Streaming Training Flow](#disk-bounded-streaming-training-flow)
+  - [1. ML Inference Workflow](#1-ml-inference-workflow)
+  - [2. Training & Evaluation Workflow](#2-training--evaluation-workflow)
+  - [3. Docker & Monitoring Architecture](#3-docker--monitoring-architecture)
 - [Key Capabilities](#key-capabilities)
 - [Project Structure](#project-structure)
 - [Installation & Environment Setup](#installation--environment-setup)
@@ -32,6 +34,24 @@ A unified computer vision pipeline built on **Ultralytics YOLO11** and **PyTorch
 - [Security & Reliability Controls](#security--reliability-controls)
 - [Testing](#testing)
 - [Known Limitations](#known-limitations)
+
+---
+
+## Visual Showcase
+
+### Gradio Interactive Interface (`app.py`)
+
+![Gradio Interface](assets/gradio_ui.png)
+
+### Inference Results (`VisionPipeline` on COCO Validation Sample)
+
+| Object Detection (`mode="detect"`) | Instance Segmentation (`mode="segment"`) | Joint Multi-Task (`mode="both"`) |
+| :---: | :---: | :---: |
+| ![Detection Result](assets/detection_result.jpg) | ![Segmentation Result](assets/segmentation_result.jpg) | ![Joint Inference Result](assets/joint_inference_result.jpg) |
+
+### Grafana Observability Dashboard (`:3000`)
+
+![Grafana Dashboard](assets/grafana_dashboard.png)
 
 ---
 
@@ -93,7 +113,7 @@ flowchart TB
 
 ## Core Workflows & Flowcharts
 
-### Inference & Weight Resolution Flow
+### 1. ML Inference Workflow
 
 `VisionPipeline` (`src/infer_pipeline.py`) automatically selects between a **single-pass shared backbone** (`yolo11n-seg.pt`, which exposes both bounding-box and instance-mask heads) and a **dual-model** configuration resolved via `get_latest_weights()` in `src/config.py`.
 
@@ -112,35 +132,48 @@ flowchart TD
     Validate --> LoadImg["Load image:<br/>str/Path via cv2.imread()<br/>or copy np.ndarray (BGR)"]
     LoadImg --> ModeSwitch{"mode?"}
 
-    ModeSwitch -- "detect" --> RunDet["Run detector / shared predict<br/>Overlay bounding boxes"]
-    ModeSwitch -- "segment" --> RunSeg["Run segmenter / shared predict<br/>Overlay instance masks"]
+    ModeSwitch -- "detect" --> RunDet["Shared: plot(masks=False)<br/>Dual: detector.predict()"]
+    ModeSwitch -- "segment" --> RunSeg["Shared: plot(boxes=False)<br/>Dual: segmenter.predict()"]
     ModeSwitch -- "both" --> BothCheck{"self._mode == 'shared'?"}
 
     BothCheck -- Yes --> SinglePass["Single forward pass<br/>result.plot() draws boxes + masks"]
-    BothCheck -- No --> TwoPass["Sequential pass:<br/>_run_detection() -> _run_segmentation()"]
+    BothCheck -- No --> TwoPass["Dual clean-input pass:<br/>detect(img) + segment(orig_img) -> composite"]
 
     RunDet & RunSeg & SinglePass & TwoPass --> Return(["Return annotated BGR np.ndarray"])
 ```
 
-### Disk-Bounded Streaming Training Flow
+### 2. Training & Evaluation Workflow
 
-`src/train_stream.py` enables training on the full 80-class COCO 2017 `train` split without requiring hundreds of gigabytes of persistent local storage by streaming, training, checkpointing, and deleting one shard at a time.
+Both standard subset fine-tuning (`train_detect.py`, `train_segment.py`) and disk-bounded COCO streaming (`train_stream.py`) feed into `evaluate.py` and `ModelRegistry`.
 
 ```mermaid
 flowchart LR
-    A["Load COCO 2017<br/>instances_train2017.json"] --> B["Filter by --classes<br/>(or all 80 COCO classes)"]
-    B --> C["Shuffle & slice into<br/>shards (--shard-size)"]
-    C --> D{"--resume?"}
-    D -- Yes --> E["Read completed_shards<br/>from checkpoint.json"]
-    D -- No --> F["Start at Shard 0"]
-    E & F --> G["Load base weights (Shard 0)<br/>or previous shard last.pt"]
-    G --> H["Download shard via FiftyOne<br/>(15s socket timeout)"]
-    H --> I["Prune missing/empty files<br/>& convert masks to polygons"]
-    I --> J["90/10 train/val split -> Export<br/>YOLOv5 layout + data.yaml"]
-    J --> K["YOLO.train() for --epochs<br/>-> runs/{task}/outputs/"]
-    K --> L["Save checkpoint.json"]
-    L --> M["Unlink shard images &<br/>purge FiftyOne info.json/labels.json"]
-    M --> |"Next shard"| G
+    FO["COCO 2017 Zoo<br/>(FiftyOne)"] --> DL["download_dataset.py<br/>-> data/coco_subset + configs/data.yaml"]
+    DL --> TD["train_detect.py<br/>(YOLO11n detect)"]
+    DL --> TS["train_segment.py<br/>(YOLO11n-seg)"]
+    FO --> STR["train_stream.py<br/>Sharded + checkpoint.json (--resume)"]
+
+    TD & TS & STR --> WEIGHTS["runs/{task}/outputs/.../weights/{last,best}.pt"]
+    WEIGHTS --> EVAL["evaluate.py<br/>benchmark_speed() + model.val()"]
+    EVAL --> CSV["outputs/comparison_table.csv"]
+    EVAL --> REG["ModelRegistry<br/>outputs/model_registry.json"]
+    REG --> PROM_FILE["outputs/metrics.prom &<br/>FastAPI GET /metrics"]
+```
+
+### 3. Docker & Monitoring Architecture
+
+`docker-compose.yml` orchestrates four services over an internal bridge network with provisioned Prometheus scraping and Grafana dashboards.
+
+```mermaid
+flowchart LR
+    USER["User / Client"] -->|"HTTP :7860"| UI["vision-pipeline<br/>(Gradio UI - app.py)"]
+    USER -->|"HTTP :8000"| API["vision-api<br/>(FastAPI - uvicorn src.api:app)"]
+    USER -->|"HTTP :3000"| GRAF["grafana<br/>(Provisioned Dashboard)"]
+    USER -->|"HTTP :9090"| PROM["prometheus<br/>(Time-Series DB)"]
+
+    PROM -->|"Scrape /metrics every 10s"| API
+    GRAF -->|"Datasource: http://prometheus:9090"| PROM
+    API -.->|"Healthcheck: GET /health"| API
 ```
 
 ---
@@ -164,6 +197,7 @@ flowchart LR
 ```text
 Multi-Task Vision Pipeline/
 ├── app.py                      # Gradio web UI with startup preload & in-memory inference
+├── assets/                     # Genuine Gradio, Grafana, and inference output screenshots
 ├── configs/
 │   └── data.yaml               # YOLO dataset config (7 COCO subset classes)
 ├── data/
